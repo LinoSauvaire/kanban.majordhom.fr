@@ -1,0 +1,356 @@
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ========================================
+// 👤 UTILISATEURS & AUTHENTIFICATION
+// ========================================
+
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  passwordHash  String
+  name          String?
+  avatar        String?
+  role          UserRole @default(MEMBER)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  projectMemberships ProjectMember[]
+  assignedTasks      TaskAssignee[]
+  createdTasks       Task[]          @relation("TaskCreator")
+  comments           Comment[]
+  activityLogs       ActivityLog[]
+  notifications      Notification[]
+  userPreferences    UserPreference?
+
+  @@index([email])
+  @@map("users")
+}
+
+enum UserRole {
+  ADMIN
+  MEMBER
+  READER
+}
+
+model AllowedEmail {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  domain    String?
+  addedBy   String
+  addedAt   DateTime @default(now())
+  isActive  Boolean  @default(true)
+
+  @@index([domain])
+  @@map("allowed_emails")
+}
+
+model UserPreference {
+  id              String  @id @default(cuid())
+  userId          String  @unique
+  user            User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  theme           String  @default("light") // "light" | "dark"
+  defaultView     String  @default("kanban") // "kanban" | "list" | "timeline"
+  emailNotif      Boolean @default(true)
+  inAppNotif      Boolean @default(true)
+  
+  filters         Json?   // Filtres persistants par projet
+  
+  @@map("user_preferences")
+}
+
+// ========================================
+// 📁 PROJETS
+// ========================================
+
+model Project {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?
+  color       String?
+  icon        String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  members       ProjectMember[]
+  tasks         Task[]
+  statuses      Status[]
+  priorities    Priority[]
+  extranetLinks ExtranetLink[]
+  templates     TaskTemplate[]
+
+  @@index([slug])
+  @@map("projects")
+}
+
+model ProjectMember {
+  id        String      @id @default(cuid())
+  projectId String
+  userId    String
+  role      ProjectRole @default(MEMBER)
+  joinedAt  DateTime    @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@index([projectId])
+  @@index([userId])
+  @@map("project_members")
+}
+
+enum ProjectRole {
+  ADMIN
+  MEMBER
+  READER
+}
+
+// ========================================
+// 📋 TÂCHES
+// ========================================
+
+model Task {
+  id          String   @id @default(cuid())
+  projectId   String
+  title       String
+  description String?  @db.Text
+  position    Float    // Pour le drag & drop
+  
+  statusId    String
+  priorityId  String?
+  
+  dueDate     DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  createdById String
+
+  // Relations
+  project     Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  status      Status         @relation(fields: [statusId], references: [id], onDelete: Restrict)
+  priority    Priority?      @relation(fields: [priorityId], references: [id], onDelete: SetNull)
+  createdBy   User           @relation("TaskCreator", fields: [createdById], references: [id])
+  
+  assignees   TaskAssignee[]
+  images      TaskImage[]
+  comments    Comment[]
+  history     TaskHistory[]
+  activities  ActivityLog[]
+
+  @@index([projectId])
+  @@index([statusId])
+  @@index([priorityId])
+  @@index([createdById])
+  @@index([dueDate])
+  @@map("tasks")
+}
+
+model TaskAssignee {
+  id        String   @id @default(cuid())
+  taskId    String
+  userId    String
+  assignedAt DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, userId])
+  @@index([taskId])
+  @@index([userId])
+  @@map("task_assignees")
+}
+
+model TaskImage {
+  id        String   @id @default(cuid())
+  taskId    String
+  url       String
+  filename  String
+  size      Int
+  mimeType  String
+  position  Int      @default(0)
+  uploadedAt DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@map("task_images")
+}
+
+// ========================================
+// 🔄 STATUTS & PRIORITÉS
+// ========================================
+
+model Status {
+  id        String   @id @default(cuid())
+  projectId String
+  name      String
+  color     String
+  position  Int
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tasks   Task[]
+
+  @@unique([projectId, name])
+  @@index([projectId])
+  @@map("statuses")
+}
+
+model Priority {
+  id        String   @id @default(cuid())
+  projectId String
+  name      String
+  color     String
+  level     Int      // 1 = plus haute priorité
+  icon      String?
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tasks   Task[]
+
+  @@unique([projectId, name])
+  @@index([projectId])
+  @@map("priorities")
+}
+
+// ========================================
+// 📜 HISTORIQUE & VERSIONNAGE
+// ========================================
+
+model TaskHistory {
+  id          String   @id @default(cuid())
+  taskId      String
+  version     Int
+  snapshot    Json     // État complet de la tâche
+  changedBy   String
+  changedAt   DateTime @default(now())
+  changeType  String   // "created" | "updated" | "status_changed" | etc.
+  changes     Json?    // Détail des changements
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@index([changedAt])
+  @@map("task_history")
+}
+
+model ActivityLog {
+  id         String   @id @default(cuid())
+  projectId  String?
+  taskId     String?
+  userId     String
+  action     String   // "task.created", "task.updated", "task.assigned", etc.
+  entityType String   // "task" | "project" | "status" | etc.
+  entityId   String
+  metadata   Json?    // Données supplémentaires
+  createdAt  DateTime @default(now())
+
+  user User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task Task?  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@index([taskId])
+  @@index([userId])
+  @@index([createdAt])
+  @@map("activity_logs")
+}
+
+// ========================================
+// 💬 COMMENTAIRES
+// ========================================
+
+model Comment {
+  id        String   @id @default(cuid())
+  taskId    String
+  userId    String
+  content   String   @db.Text
+  mentions  String[] // Liste des userId mentionnés
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@index([userId])
+  @@map("comments")
+}
+
+// ========================================
+// 🔔 NOTIFICATIONS
+// ========================================
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String   // "task.assigned" | "task.mentioned" | "task.status_changed" | etc.
+  title     String
+  message   String
+  link      String?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([isRead])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+// ========================================
+// 🌐 EXTRANET (Accès externe)
+// ========================================
+
+model ExtranetLink {
+  id         String    @id @default(cuid())
+  projectId  String
+  token      String    @unique @default(cuid())
+  name       String?
+  expiresAt  DateTime?
+  isActive   Boolean   @default(true)
+  createdBy  String
+  createdAt  DateTime  @default(now())
+  lastAccess DateTime?
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@index([token])
+  @@map("extranet_links")
+}
+
+// ========================================
+// 📝 TEMPLATES
+// ========================================
+
+model TaskTemplate {
+  id          String   @id @default(cuid())
+  projectId   String
+  name        String
+  description String?  @db.Text
+  defaultStatusId String?
+  defaultPriorityId String?
+  defaultAssignees String[] // Liste des userId
+  content     Json     // Structure complète du template
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("task_templates")
+}
